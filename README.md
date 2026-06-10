@@ -18,6 +18,38 @@
 
 </div>
 
+---
+
+# 🛠️ SO-101 Fork — Project Status
+
+This is a personal fork of [🤗 LeRobot](https://github.com/huggingface/lerobot) used to run two **SO-101** arms (a leader and a follower, Feetech STS3215 servos) from an **Intel Mac (macOS, no CUDA)**. It adds a Mac-native firmware-flashing toolchain and notes for getting VLA policies running. The upstream LeRobot documentation continues below.
+
+## Hardware
+- **2× SO-101 arms** — leader on USB serial `…838981`, follower on `…828931` (identified by USB serial number; not the `URT*` nodes).
+- **12× Feetech STS3215** servos (model 777), 1 Mbaud.
+- Calibration lives at `~/.cache/huggingface/lerobot/calibration/{teleoperators/so101_leader,robots/so101_follower}/`.
+
+## ✅ Firmware: fixed (the main goal)
+The arms originally shipped with **mixed motor firmware (3.9 and 3.10)**, which breaks `GroupSyncRead` (the documented Feetech 3.9/3.10 sync-read timing bug) and previously required a serialized-read workaround patched into `feetech.py` / `motors_bus.py`.
+
+- **All 12 motors are now flashed to a uniform firmware 3.10.** `GroupSyncRead` is **20/20** on both arms.
+- The **serial workaround was reverted** — **stock LeRobot now connects and sync-reads both arms cleanly**.
+- Because Feetech's official flasher (`FD.exe`) is Windows-only, this fork includes a **Mac-native flashing toolchain** (no Windows needed) — see [`tools/`](tools/):
+  - `serial_relay.py` — runs `FD.exe` under Wine via a low-latency PTY bridge with **blocking writes** and baud-tracking (the bootloader switches 1 MBaud → 500 kBaud mid-flash).
+  - `sts_flasher.py` — a **pure-pyserial flasher** that replays the captured 3.10 firmware stream (preamble + 263 blocks, ACK-paced). Flashes healthy motors via the `0x08` trigger, and recovers bricked/erased motors by catching their power-up bootloader window on an **isolated** bus.
+  - Helpers: `scan_firmware.py`, `test_syncread.py`, `read_regs.py`, `test_stock_connect.py`.
+- ⚠️ The Feetech bootloader protocol has **no motor addressing**, so multiple motors in the bootloader on a shared bus collide. Recovery must be done with **one motor isolated on the bus at a time**. (Feetech's `FD.exe` itself is intentionally **not** committed — it's proprietary.)
+
+## 🤖 VLA policies
+- **π₀.₅ (`pi05`):** dependencies installed (`pip install -e ".[pi]"`). The `lerobot/pi05_base` checkpoint is **~14.5 GB** (≈3B params) and **does not fit/run on this Mac** (16 GB RAM, 2 GB GPU, no CUDA) — intended for a CUDA machine.
+- **SmolVLA:** installed (`pip install -e ".[smolvla]"`) and **verified end-to-end** — loads `lerobot/smolvla_base` (450M) on CPU and produces valid 6-DoF actions from real arm state + a task prompt (`tools/test_smolvla.py`). Inference is **~135 s/step on CPU** (MPS can't do the model's bf16), so it is **not real-time** on this hardware.
+
+## Environment notes
+- Use the conda env interpreter: `~/anaconda/envs/lerobot/bin/python` (Python 3.10). `torch` is pinned at **2.2.2** (last x86-macOS wheel).
+- **Gotcha:** every `pip install -e ".[...]"` re-pulls **numpy 2.x**, which breaks torch (`_ARRAY_API not found`). Run `pip install "numpy<2"` afterward.
+
+---
+
 <h2 align="center">
     <p><a href="https://huggingface.co/docs/lerobot/hope_jr">
         Build Your Own HopeJR Robot!</a></p>

@@ -177,3 +177,10 @@ outputs/
 *.urdf
 *.xml
 *.part
+
+# --- lerobot-so101 fork: local/agent files & proprietary vendor binaries ---
+.claude/
+=0.21.0
+tools/.relay_pty
+tools/feetech_fd/
+tools/feetech_fd_offline/
