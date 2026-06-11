@@ -135,6 +135,7 @@ log used to build `flash_stream.pkl`.
 | file | purpose |
 |------|---------|
 | `sts_flasher.py` | native pyserial flasher (replay stream); healthy `0x08` + bricked boot-window modes |
+| `guided_calibrate.py` | friendlier `lerobot-calibrate`: timed sweeps, live per-joint span, sanity check (`leader`/`follower`) |
 | `serial_relay.py` | PTY ⇄ USB bridge for `FD.exe` under Wine (blocking writes, comm-log baud tracking) |
 | `setup_wine_fd.sh` | create the Wine prefix + COM-port symlinks |
 | `scan_firmware.py`* | list motors + firmware versions per port |
