@@ -1,9 +1,9 @@
 """Native pyserial flasher for Feetech STS3215 firmware 3.10.
 
 Replays motor 6's verified-good flash byte-for-byte over plain pyserial (no Wine,
-no PTY -> reliable blocking writes). Mirrors FD exactly: ONE open port, switch
-baud 1_000_000 -> 500_000 (never close/reopen, which would pulse DTR/RTS and
-disturb the bootloader).
+no PTY -> reliable blocking writes). The healthy (id) path sends the 0x08 trigger
+on a short-lived 1M port, then reopens at 500k (changing baud on an open macOS
+port proved unreliable). The bricked (no id) path opens once at 500k.
 
 Protocol (all verified against the successful capture):
   [@1M] enter-bootloader: ff ff <id> 02 08 <chk>   (healthy motor only)
@@ -17,7 +17,16 @@ Usage:
   python sts_flasher.py <dev> probe [id]
   python sts_flasher.py <dev> flash [id]     # id => trigger via 0x08 (healthy)
                                              # no id => catch power-up window (bricked)
+
+The replay stream is read from $STS_STREAM, default tools/feetech_fw/flash_stream.pkl
+(gitignored; Feetech firmware is proprietary). See README.md.
+
+WARNING: `probe <id>` also sends 0x08 -- it leaves that motor in its bootloader
+(unresponsive at 1M until power-cycled, possibly with its app erased). Only
+probe by id a motor you are about to flash.
 """
+
+import os
 
 import pickle
 import sys
@@ -25,12 +34,49 @@ import time
 
 import serial
 
-DEV = sys.argv[1] if len(sys.argv) > 1 else "/dev/cu.usbmodem5A460838981"
-MODE = sys.argv[2] if len(sys.argv) > 2 else "probe"
-TRIG_ID = int(sys.argv[3]) if len(sys.argv) > 3 else None
-STREAM = pickle.load(open("/tmp/feetech/flash_stream.pkl", "rb"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+STREAM_PATH = os.environ.get("STS_STREAM", os.path.join(HERE, "feetech_fw", "flash_stream.pkl"))
+EXPECTED_BLOCKS = 263  # STS3215 (model key 9.3) firmware 3.10
 HS = b"1fBVA"
-BLOCKS = STREAM["blocks"]
+
+
+def die(msg):
+    sys.exit(f"ERROR: {msg}")
+
+
+if len(sys.argv) < 3:
+    die("usage: sts_flasher.py <dev> probe|flash [id]")
+DEV = sys.argv[1]
+MODE = sys.argv[2]
+if MODE not in ("probe", "flash"):
+    die(f"mode must be 'probe' or 'flash', got {MODE!r}")
+TRIG_ID = None
+if len(sys.argv) > 3:
+    try:
+        TRIG_ID = int(sys.argv[3])
+    except ValueError:
+        die(f"id must be an integer, got {sys.argv[3]!r}")
+    # 0xFE is broadcast: it would put EVERY motor into the (address-less)
+    # bootloader at once -> colliding ACKs -> bricked motors.
+    if not 1 <= TRIG_ID <= 253:
+        die(f"id must be 1..253 (never broadcast 254), got {TRIG_ID}")
+
+
+def load_blocks(path):
+    """Load the replay stream and refuse anything that doesn't look like it."""
+    if not os.path.exists(path):
+        die(f"replay stream not found at {path} (set STS_STREAM or see README)")
+    with open(path, "rb") as f:
+        blocks = pickle.load(f)["blocks"]
+    if len(blocks) != EXPECTED_BLOCKS:
+        die(f"stream has {len(blocks)} blocks, expected {EXPECTED_BLOCKS}")
+    for i, blk in enumerate(blocks):
+        if len(blk) != 70 or (blk[0] + blk[1]) != 0xFF or blk[2] != 0x01:
+            die(f"block {i} malformed (len={len(blk)}, head={bytes(blk[:3]).hex()})")
+    return blocks
+
+
+BLOCKS = load_blocks(STREAM_PATH) if MODE == "flash" else None
 
 
 def read_for(ser, want, timeout):

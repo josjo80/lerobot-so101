@@ -184,3 +184,4 @@ outputs/
 tools/.relay_pty
 tools/feetech_fd/
 tools/feetech_fd_offline/
+tools/feetech_fw/

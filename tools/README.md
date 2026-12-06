@@ -7,7 +7,22 @@ SO-101 arms.
 
 > ⚠️ **Flashing can brick a motor.** Read the whole file first. Never cut
 > power/USB during a flash. The Feetech bootloader has **no motor addressing**,
-> so recovery must be done with **one motor isolated on the bus at a time**.
+> so **flash one motor isolated on the bus at a time** — for recovery *and*
+> for normal upgrades.
+
+## What actually worked (read this first)
+
+Honest track record from upgrading 12 STS3215s on an Intel Mac:
+
+| path | result |
+|------|--------|
+| Official `FD.exe` under Wine, through `serial_relay.py` (baud tracking + blocking writes) | Upgraded healthy motors 3.9 → 3.10. **This is how most motors were done.** |
+| Same, *before* the relay used blocking writes | Truncated blocks → NAK → **3 motors bricked**. |
+| `sts_flasher.py <dev> flash` (bricked mode, isolated motor, power-cycle) | **Recovered** bricked motors back to 3.10. |
+| `sts_flasher.py <dev> flash <id>` (healthy `0x08` path) | Least tested. Prefer FD + relay for healthy motors. |
+
+If you have a Windows PC, Feetech's FD on native Windows is still the easiest
+route. Use this toolchain if you don't, or to recover a bricked motor.
 
 ---
 
@@ -51,7 +66,11 @@ motors).
    - Build `flash_stream.pkl` by capturing one **successful** flash of a healthy
      motor through the Wine + `serial_relay.py` path (see below) with traffic
      logging on, then segmenting the captured TX stream into `preamble` + 70-byte
-     blocks. (This repo's flasher expects the pickle at `/tmp/feetech/flash_stream.pkl`.)
+     blocks (a dict `{"preamble": bytes, "blocks": [bytes, ...]}`).
+   - Keep it in `tools/feetech_fw/flash_stream.pkl` (gitignored), or point
+     `STS_STREAM` at it. **Don't keep it in `/tmp`** — macOS clears `/tmp` on
+     reboot and you'll lose your only good capture. The flasher refuses a
+     stream that isn't 263 well-formed 70-byte blocks.
 
 > If you already have a single motor running the target firmware, the simplest
 > way to produce `flash_stream.pkl` is to capture its flash once via `FD.exe`
@@ -71,8 +90,7 @@ Identify arms by **USB serial number** (`ls /dev/cu.usbmodem*`), not by `URT*`.
 
 ## Flash a HEALTHY motor (3.9 → 3.10)
 
-No isolation or power-cycling needed — other motors stay in app mode and ignore
-the 500000-baud bootloader traffic.
+Recommended: use **FD + relay** (section below). The native alternative:
 
 ```bash
 python tools/sts_flasher.py <dev> flash <id>
@@ -81,7 +99,14 @@ python tools/sts_flasher.py <dev> flash <id>
 `<id>` triggers that motor into the bootloader with the `0x08` command, then the
 flasher syncs and replays the stream (~2 s). Verify with `scan_firmware.py`.
 
-Flash one id at a time; **verify after each** so a failure can't snowball.
+- **Isolate the motor** (only it on the bus) unless you are certain no other
+  motor on the chain is stuck in its bootloader — a dormant bricked motor will
+  answer the address-less stream too and corrupt the flash.
+- Flash one id at a time; **verify after each** so a failure can't snowball.
+- Ids are limited to 1–253. Never send `0x08` to broadcast (254): it puts every
+  motor into the bootloader at once.
+- If it prints `NO SYNC`, the motor is left in its bootloader. Power-cycle it;
+  if it no longer shows up in `scan_firmware.py`, treat it as bricked (below).
 
 ---
 
@@ -105,7 +130,9 @@ appear in scans. Its bootloader only listens **briefly at power-up**. Recover it
 5. `scan_firmware.py` to confirm it's back at 3.10.
 6. Repeat per bricked motor, then reassemble the daisy-chain.
 
-`probe`-only mode (sync, don't flash): `python tools/sts_flasher.py <dev> probe [id]`
+`probe`-only mode (sync, don't flash): `python tools/sts_flasher.py <dev> probe [id]`.
+⚠️ `probe <id>` still sends `0x08`, so it leaves a **healthy** motor in its
+bootloader. Only use it on a motor you're about to flash.
 
 ---
 
@@ -117,16 +144,33 @@ Used to capture the protocol and to flash via Feetech's own tool. `FD.exe` is
 ```bash
 brew install --cask wine-stable
 xattr -dr com.apple.quarantine "/Applications/Wine Stable.app"
-bash tools/setup_wine_fd.sh                 # builds the wine prefix + COM links
-# bridge Wine's slow serial through a low-latency PTY with baud tracking:
-python tools/serial_relay.py <dev> 1000000 /tmp/fd_comm.log /tmp/bus_dump.txt &
+bash tools/setup_wine_fd.sh                 # builds the wine prefix + COM links (run once)
+
+# 1) fresh comm log, then the relay (it bridges Wine's slow serial through a
+#    low-latency PTY and mirrors Wine's baud changes onto the real port):
+mkdir -p tools/feetech_fw && rm -f /tmp/fd_comm.log
+python tools/serial_relay.py <dev> 1000000 /tmp/fd_comm.log tools/feetech_fw/bus_dump.txt &
+
+# 2) point COM3 at the relay's PTY (do this AFTER setup_wine_fd.sh, which
+#    resets com3 to the raw device):
 ln -sf "$(cat tools/.relay_pty)" ~/.wine_feetech/dosdevices/com3
-cd tools/feetech_fd && WINEPREFIX=~/.wine_feetech WINEDEBUG=+comm wine FD.exe
+
+# 3) launch FD with comm logging redirected INTO the file the relay tails:
+cd tools/feetech_fd && WINEPREFIX=~/.wine_feetech WINEDEBUG=+comm wine FD.exe >>/tmp/fd_comm.log 2>&1 &
 ```
-In FD: pick the COM port, baud 1000000, **Open → Search → select motor →
-Upgrade tab → Online → Upgrade**. The relay tracks the bootloader's 1M→500k baud
-switch and forwards bytes with blocking writes. `/tmp/bus_dump.txt` is the byte
-log used to build `flash_stream.pkl`.
+> ⚠️ The `>>/tmp/fd_comm.log 2>&1` redirect is **not optional**. The relay
+> learns about the bootloader's 1M → 500k baud switch only from Wine's
+> `set_baud_rate` log lines (a PTY can't carry baud). Without the redirect the
+> relay either never starts forwarding or stays at 1M while FD talks at 500k —
+> and the flash dies halfway, bricking the motor. Watch the relay's stderr for
+> `[relay] baud -> 500000` when the upgrade starts.
+
+In FD: pick **COM3**, baud 1000000, **Open → Search → select motor →
+Upgrade tab → Online → Upgrade**, wait for 100%. Only COM3 goes through the
+relay; for the other arm, start the relay on that device and re-link COM3.
+Afterwards kill FD, the relay and `wineserver -k` to free the port, then verify
+with `scan_firmware.py`. `bus_dump.txt` is the byte log used to build
+`flash_stream.pkl`.
 
 ---
 
@@ -141,7 +185,7 @@ log used to build `flash_stream.pkl`.
 | `scan_firmware.py`* | list motors + firmware versions per port |
 | `test_syncread.py`* | GroupSyncRead reliability check |
 | `read_regs.py`* | dump key EEPROM registers |
-| `fw_probe.py`, `m4_probe.py`, `catch_boot.py`, `flash_one.py` | bootloader-state probes used during reverse-engineering |
+| `fw_probe.py`, `m4_probe.py`, `catch_boot.py`, `flash_one.py` | bootloader-state probes used during reverse-engineering. Hard-coded to one port/motor; they send bootloader commands — **don't run them on an assembled arm** |
 | `test_smolvla.py` | SmolVLA CPU inference smoke-test |
 
 \* in the repo root.

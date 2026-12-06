@@ -1,4 +1,8 @@
-"""Comprehensively probe motor 4's current bootloader state."""
+"""Probe motor 4's bootloader state (reverse-engineering aid).
+
+WARNING: step 5 sends 0x08 to ID 4, leaving it in its bootloader. Run only with
+that motor isolated on the bus.
+"""
 
 import sys
 import time
@@ -53,14 +57,6 @@ for i in range(6):
     if d: break
 s.close()
 
-print("=== 6) broadcast enter-bootloader (ff ff fe 02 08 f7) @1M, then hs @500k ===")
-s = open_at(1000000)
-s.write(bytes.fromhex("fffffe0208f7")); listen(s, 0.3, "1M after bcast 0x08")
-s.close()
-time.sleep(0.2)
-s = open_at(500000)
-for i in range(6):
-    s.write(HS); d = listen(s, 0.25, f"500k hs after bcast #{i}")
-    if d: break
-s.close()
+# (Step 6, a BROADCAST enter-bootloader, was removed: it puts every motor on
+# the bus into the address-less bootloader at once and bricks them.)
 print("done")
